@@ -11,7 +11,7 @@ use rcgen::IsCa;
 use rcgen::KeyPair;
 use rcgen::KeyUsagePurpose;
 use rcgen::PKCS_ECDSA_P256_SHA256;
-use rcgen::PKCS_ML_DSA_65;
+use rcgen::PKCS_ML_DSA_87;
 use rcgen::SignatureAlgorithm;
 use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs;
@@ -67,13 +67,13 @@ fn write(path: &Path, contents: &str) -> Result<()> {
 impl Credentials {
     pub fn new() -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let backhaul = ca(&PKCS_ML_DSA_65)?;
+        let backhaul = ca(&PKCS_ML_DSA_87)?;
         write(&directory.path().join("ca.pem"), &backhaul.pem())?;
         for (name, purpose) in [
             ("edge", ExtendedKeyUsagePurpose::ServerAuth),
             ("origin", ExtendedKeyUsagePurpose::ClientAuth),
         ] {
-            let (cert, key) = identity(&backhaul, name, purpose, &PKCS_ML_DSA_65)?;
+            let (cert, key) = identity(&backhaul, name, purpose, &PKCS_ML_DSA_87)?;
             write(&directory.path().join(format!("{name}.pem")), &cert.pem())?;
             write(
                 &directory.path().join(format!("{name}.key")),

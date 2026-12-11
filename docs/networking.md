@@ -11,19 +11,19 @@ Use high listener ports unless the host already permits unprivileged low ports.
 
 ## Backhaul cryptography
 
-The backhaul requires TLS 1.3 with ML-KEM-768 key exchange, ML-DSA-65 mutual
-authentication and AES-256-GCM/SHA-384. Both certificate-chain and handshake
-signatures are restricted to ML-DSA-65. There is no classical or hybrid key
-exchange fallback, session resumption or 0-RTT. Each reconnect performs a fresh
-key exchange and authenticates both relays, including their exact certificate pins.
+The backhaul requires TLS 1.3 with X25519MLKEM768 hybrid key exchange, ML-DSA-87
+mutual authentication, and AES-256-GCM/SHA-384. Both certificate-chain and handshake
+signatures must use ML-DSA-87. Every connection performs a fresh hybrid exchange
+and authenticates both relays, including their exact certificate pins. Session
+resumption and 0-RTT are disabled.
 
 QUIC Initial packets use the protocol's mandatory, publicly derivable
 AES-128-GCM/SHA-256 protection; this does not protect application data or establish
 peer identity. Negotiated handshake and application protection use AES-256-GCM.
 
-Cryptography is provided by rustls with AWS-LC. Existing RSA, ECDSA or Ed25519
-relay credentials must be replaced using the [certificate guide](certificates.md).
-Application TLS remains opaque to the relays and has its own algorithm policy.
+Rustls with AWS-LC provides backhaul cryptography. Issue an ML-DSA-87 CA and relay
+identities for both endpoints before upgrading. See the [certificate guide](certificates.md).
+The relays pass application TLS through as opaque bytes.
 
 ## Addresses
 

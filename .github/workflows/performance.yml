@@ -48,7 +48,18 @@ jobs:
           REFERENCE: ${{ github.event.pull_request.base.sha || github.event.before || inputs.reference }}
           RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.name }}
           ZEROTUN_BENCH_OUTPUT: ${{ runner.temp }}/criterion
-        run: cargo xtask bench-compare "$REFERENCE"
+        shell: bash
+        run: |
+          git rev-parse --verify "$REFERENCE^{commit}" >/dev/null
+          policy_prefix='s|^// Benchmark backhaul policy: ||p'
+          current_policy=$(sed -n "$policy_prefix" src/crypto.rs)
+          reference_policy=$(git show "$REFERENCE:src/crypto.rs" 2>/dev/null | sed -n "$policy_prefix") || reference_policy=
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$current_policy" != "$reference_policy" ]]; then
+            printf 'Backhaul policies differ. Benchmarking the candidate as a new baseline.\n'
+            cargo xtask bench
+          else
+            cargo xtask bench-compare "$REFERENCE"
+          fi
       - name: Save Criterion estimates and provenance
         if: always()
         uses: actions/upload-artifact@v7

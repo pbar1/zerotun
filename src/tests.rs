@@ -43,7 +43,7 @@ use crate::config::Transport;
 struct Credentials(TempDir);
 impl Credentials {
     fn new() -> Result<Self> {
-        Self::with_algorithm(&PKCS_ML_DSA_65)
+        Self::with_algorithm(&PKCS_ML_DSA_87)
     }
     fn with_algorithm(algorithm: &'static SignatureAlgorithm) -> Result<Self> {
         Self::with_algorithms(algorithm, algorithm, algorithm)
@@ -131,7 +131,7 @@ fn tls_configs(
 
 fn unrestricted_auth_provider() -> CryptoProvider {
     let mut provider = aws_lc_rs::default_provider();
-    provider.kx_groups = vec![kx_group::MLKEM768];
+    provider.kx_groups = vec![kx_group::X25519MLKEM768];
     provider
 }
 
@@ -169,7 +169,7 @@ fn tls_handshake(
 }
 
 #[test]
-fn negotiates_only_post_quantum_backhaul_algorithms() -> Result<()> {
+fn negotiates_required_hybrid_backhaul_algorithms() -> Result<()> {
     let directory = Credentials::new()?;
     let (client, server) = tls_handshake(&directory, crypto::provider(), crypto::provider())?;
     for connection in [&**client, &**server] {
@@ -183,8 +183,8 @@ fn negotiates_only_post_quantum_backhaul_algorithms() -> Result<()> {
                 .negotiated_key_exchange_group()
                 .expect("handshake negotiated a key exchange")
                 .name(),
-            NamedGroup::MLKEM768,
-            "backhaul requires pure ML-KEM-768"
+            NamedGroup::X25519MLKEM768,
+            "backhaul requires X25519MLKEM768"
         );
         assert_eq!(
             connection
@@ -210,7 +210,7 @@ fn rejects_other_key_exchanges_and_application_ciphers() -> Result<()> {
         kx_group::X25519,
         kx_group::SECP256R1,
         kx_group::SECP384R1,
-        kx_group::X25519MLKEM768,
+        kx_group::MLKEM768,
         kx_group::SECP256R1MLKEM768,
         kx_group::MLKEM1024,
     ] {
@@ -243,15 +243,20 @@ fn rejects_other_key_exchanges_and_application_ciphers() -> Result<()> {
 }
 
 #[tokio::test]
-async fn quic_rejects_classical_only_key_exchange_in_both_directions() -> Result<()> {
+async fn quic_rejects_classical_and_legacy_key_exchanges_in_both_directions() -> Result<()> {
     use quinn::crypto::rustls::QuicClientConfig;
     use quinn::crypto::rustls::QuicServerConfig;
 
     let directory = Credentials::new()?;
-    for strict_server in [false, true] {
-        let mut classical = aws_lc_rs::default_provider();
-        classical.kx_groups = vec![kx_group::X25519];
-        let (server_tls, client_tls) = tls_configs(&directory, classical.clone(), classical)?;
+    for (group, strict_server) in [
+        (kx_group::X25519, false),
+        (kx_group::X25519, true),
+        (kx_group::MLKEM768, false),
+        (kx_group::MLKEM768, true),
+    ] {
+        let mut alternate = aws_lc_rs::default_provider();
+        alternate.kx_groups = vec![group];
+        let (server_tls, client_tls) = tls_configs(&directory, alternate.clone(), alternate)?;
         let mut client;
         let server;
         if strict_server {
@@ -300,7 +305,7 @@ async fn rejects_other_identity_keys_and_certificate_signatures() -> Result<()> 
         &PKCS_ED25519,
         &PKCS_RSA_SHA256,
         &PKCS_ML_DSA_44,
-        &PKCS_ML_DSA_87,
+        &PKCS_ML_DSA_65,
     ] {
         let directory = Credentials::with_algorithm(algorithm)?;
         for (role, name, peer) in [
@@ -315,12 +320,12 @@ async fn rejects_other_identity_keys_and_certificate_signatures() -> Result<()> 
             )
             .expect_err("unsupported local identity must fail at startup");
             assert!(
-                error.to_string().contains("ML-DSA-65"),
+                error.to_string().contains("ML-DSA-87"),
                 "startup identifies the required identity algorithm: {error}"
             );
         }
-        // Valid ML-DSA-65 identities do not make a classical or other CA acceptable.
-        let directory = Credentials::with_algorithms(algorithm, &PKCS_ML_DSA_65, &PKCS_ML_DSA_65)?;
+        // Valid ML-DSA-87 identities do not make a classical or other CA acceptable.
+        let directory = Credentials::with_algorithms(algorithm, &PKCS_ML_DSA_87, &PKCS_ML_DSA_87)?;
         tls_handshake(
             &directory,
             unrestricted_auth_provider(),
@@ -334,8 +339,8 @@ async fn rejects_other_identity_keys_and_certificate_signatures() -> Result<()> 
             tls_handshake(&directory, unrestricted_auth_provider(), crypto::provider()).is_err(),
             "origin rejects unsupported certificate-chain signatures"
         );
-        // A valid ML-DSA-65 CA cannot authorize a peer using a different identity algorithm.
-        let directory = Credentials::with_algorithms(&PKCS_ML_DSA_65, &PKCS_ML_DSA_65, algorithm)?;
+        // A valid ML-DSA-87 CA cannot authorize a peer using a different identity algorithm.
+        let directory = Credentials::with_algorithms(&PKCS_ML_DSA_87, &PKCS_ML_DSA_87, algorithm)?;
         tls_handshake(
             &directory,
             unrestricted_auth_provider(),
@@ -345,7 +350,7 @@ async fn rejects_other_identity_keys_and_certificate_signatures() -> Result<()> 
             tls_handshake(&directory, crypto::provider(), unrestricted_auth_provider()).is_err(),
             "edge rejects unsupported origin authentication"
         );
-        let directory = Credentials::with_algorithms(&PKCS_ML_DSA_65, algorithm, &PKCS_ML_DSA_65)?;
+        let directory = Credentials::with_algorithms(&PKCS_ML_DSA_87, algorithm, &PKCS_ML_DSA_87)?;
         tls_handshake(
             &directory,
             unrestricted_auth_provider(),
