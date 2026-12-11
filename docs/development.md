@@ -22,4 +22,4 @@ runners and tests the container-built binary. The
 [performance workflow](../.github/workflows/performance.yml) compares runtime
 and benchmark changes against the previous branch head or PR base. Tagged
 releases run tests before publishing glibc binaries, SHA-256 checksums and
-signed container images.
+multi-platform container images.

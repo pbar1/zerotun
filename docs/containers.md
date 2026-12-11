@@ -24,21 +24,12 @@ docker run --rm --read-only --cap-drop ALL \
 Replace `X.Y.Z` with an image version and `<edge-public-ip>` with your edge's IP.
 Mounted private keys must be readable by UID/GID 65532.
 
-## Verify an image
+## Image digests
 
-Release images are signed with Cosign:
-
-```sh
-version=X.Y.Z
-cosign verify "ghcr.io/pbar1/zerotun:$version" \
-  --certificate-identity \
-    "https://github.com/pbar1/zerotun/.github/workflows/release.yml@refs/tags/v$version" \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
-```
-
-The registry also stores manifests, provenance and signature metadata. Some of
-these appear as untagged entries or SHA-based tags and are still needed by the
-published images and their signatures.
+Use an immutable manifest digest to pin an image for deployment. For example,
+`docker buildx imagetools inspect ghcr.io/pbar1/zerotun:X.Y.Z` shows the index
+digest and platform manifests for a version. The registry also stores
+provenance and platform manifests referenced by the index.
 
 ## Build
 
