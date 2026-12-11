@@ -1,5 +1,6 @@
 use std::io;
 use std::net::SocketAddr;
+use std::net::UdpSocket;
 use std::path::Path;
 use std::pin::Pin;
 use std::result;
@@ -12,6 +13,7 @@ use anyhow::Context as _;
 use anyhow::Result;
 use anyhow::ensure;
 use quinn::Connection;
+use quinn::ConnectionError;
 use quinn::Endpoint;
 use quinn::TransportConfig;
 use quinn::congestion::BbrConfig;
@@ -151,10 +153,8 @@ pub fn endpoint(c: &Transport, bind: SocketAddr, role: Role, udp: bool) -> Resul
         config.transport_config(transport);
         (None, Some(config))
     };
-    let socket = sockets::udp_socket(bind).context("bind QUIC socket")?;
+    let socket = backhaul_socket(bind).context("bind QUIC socket")?;
     let reference = socket2::SockRef::from(&socket);
-    reference.set_recv_buffer_size(2 * 1024 * 1024)?;
-    reference.set_send_buffer_size(2 * 1024 * 1024)?;
     eprintln!(
         "QUIC listening {} (socket buffers: receive={}, send={})",
         socket.local_addr()?,
@@ -171,6 +171,14 @@ pub fn endpoint(c: &Transport, bind: SocketAddr, role: Role, udp: bool) -> Resul
         endpoint.set_default_client_config(client);
     }
     Ok(endpoint)
+}
+
+fn backhaul_socket(bind: SocketAddr) -> io::Result<UdpSocket> {
+    let socket = sockets::udp_socket(bind)?;
+    let reference = socket2::SockRef::from(&socket);
+    reference.set_recv_buffer_size(2 * 1024 * 1024)?;
+    reference.set_send_buffer_size(2 * 1024 * 1024)?;
+    Ok(socket)
 }
 
 pub async fn accept(
@@ -238,13 +246,18 @@ pub async fn connect(
     let peer = certs(&c.transport.peer_cert)?.remove(0);
     // Fail invalid local configuration at startup, rather than retrying it forever.
     ServerName::try_from(c.server_name.as_str())?;
+    let mut handshake_timeouts = 0;
     loop {
         let result: Result<()> = async {
-            let conn = time::timeout(
-                c.transport.connect_timeout,
-                endpoint.connect(c.edge, &c.server_name)?,
-            )
-            .await??;
+            let connecting = endpoint.connect(c.edge, &c.server_name).inspect_err(|_| {
+                handshake_timeouts = 0;
+            })?;
+            let handshake = time::timeout(c.transport.connect_timeout, connecting).await;
+            match &handshake {
+                Err(_) | Ok(Err(ConnectionError::TimedOut)) => handshake_timeouts += 1,
+                _ => handshake_timeouts = 0,
+            }
+            let conn = handshake??;
             if !authorized(&conn, &peer) {
                 conn.close(1u32.into(), b"unauthorized identity");
                 anyhow::bail!("edge certificate does not match --peer-cert");
@@ -270,6 +283,17 @@ pub async fn connect(
         .await;
         if let Err(error) = result {
             eprintln!("backhaul disconnected: {error:#}; retrying in 1s");
+        }
+        if handshake_timeouts == 2 {
+            handshake_timeouts = 0;
+            // A fresh source port bypasses a stale NAT mapping for the old flow.
+            let rebound = endpoint.local_addr().and_then(|mut bind| {
+                bind.set_port(0);
+                endpoint.rebind(backhaul_socket(bind)?)
+            });
+            if let Err(error) = rebound {
+                eprintln!("could not rebind backhaul UDP socket: {error}");
+            }
         }
         time::sleep(Duration::from_secs(1)).await;
     }

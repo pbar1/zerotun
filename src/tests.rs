@@ -913,6 +913,64 @@ async fn wildcard_udp_preserves_destination_and_reply_source() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn origin_rebinds_after_handshake_timeouts() -> Result<()> {
+    let credentials = Credentials::new()?;
+    let (edge_config, mut origin_config, backend) = configs(&credentials, true).await?;
+    let public = edge_config.listen_tcp.expect("TCP fixture listens");
+    let proxy = UdpSocket::bind("[::1]:0").await?;
+    let upstream = UdpSocket::bind("[::1]:0").await?;
+    upstream.connect(edge_config.bind).await?;
+    let config = Arc::get_mut(&mut origin_config).expect("origin configuration is not shared");
+    config.edge = proxy.local_addr()?;
+    config.transport.connect_timeout = Duration::from_millis(500);
+
+    let (rebound, new_port) = oneshot::channel();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        let mut from_origin = [0; 2048];
+        let mut from_edge = [0; 2048];
+        let (_, blocked) = proxy.recv_from(&mut from_origin).await?;
+        let (size, mut origin_addr) = loop {
+            let (size, source) = proxy.recv_from(&mut from_origin).await?;
+            if source != blocked {
+                break (size, source);
+            }
+        };
+        rebound
+            .send((blocked, origin_addr))
+            .expect("test waits for rebinding");
+        upstream.send(&from_origin[..size]).await?;
+        loop {
+            tokio::select! {
+                packet = proxy.recv_from(&mut from_origin) => {
+                    let (size, source) = packet?;
+                    if source != blocked {
+                        origin_addr = source;
+                        upstream.send(&from_origin[..size]).await?;
+                    }
+                }
+                packet = upstream.recv(&mut from_edge) => {
+                    proxy.send_to(&from_edge[..packet?], origin_addr).await?;
+                }
+            }
+        }
+    });
+    tasks.spawn(echo_backend(backend));
+    tasks.spawn(edge(edge_config, future::pending()));
+    tasks.spawn(origin(origin_config, future::pending()));
+
+    let (old, new) = time::timeout(Duration::from_secs(8), new_port).await??;
+    assert_eq!(
+        old.ip(),
+        new.ip(),
+        "origin address family must stay the same"
+    );
+    assert_ne!(old.port(), new.port(), "retry must use a fresh UDP port");
+    ready(public).await?;
+    echo_at(public, b"backhaul recovered after UDP rebinding").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwarding_concurrency_and_restarts() -> Result<()> {
     let d = Credentials::new()?;
     for (ipv6, congestion) in [(false, Congestion::Cubic), (true, Congestion::Bbr)] {
